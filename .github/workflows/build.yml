@@ -43,7 +43,7 @@ jobs:
   build:
     name: Build RootHide .deb (macOS + Xcode SDK)
     needs: unit-tests
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       THEOS: ${{ github.workspace }}/theos
     outputs:
