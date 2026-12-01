@@ -47,6 +47,9 @@ LC_CODE_SIGNATURE = 0x1D
 LC_ID_DYLIB = 0xD
 LC_LOAD_DYLIB = 0xC
 LC_LOAD_WEAK_DYLIB = 0x80000018
+LC_BUILD_VERSION = 0x32
+LC_VERSION_MIN_IPHONEOS = 0x25
+PLATFORM_IOS = 2
 
 
 def parse_thin(data, off):
@@ -57,7 +60,13 @@ def parse_thin(data, off):
     p = off + 32
     for _ in range(ncmds):
         cmd, size = struct.unpack_from("<II", data, p)
-        if cmd in (LC_ID_DYLIB, LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB):
+        if cmd == LC_BUILD_VERSION:
+            platform, minos, sdk = struct.unpack_from("<III", data, p + 8)
+            cmds.append((cmd, (platform, minos, sdk)))
+        elif cmd == LC_VERSION_MIN_IPHONEOS:
+            minos, sdk = struct.unpack_from("<II", data, p + 8)
+            cmds.append((cmd, (PLATFORM_IOS, minos, sdk)))
+        elif cmd in (LC_ID_DYLIB, LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB):
             name_off = struct.unpack_from("<I", data, p + 8)[0]
             name = data[p + name_off:p + size].split(b"\0", 1)[0].decode()
             cmds.append((cmd, name))
@@ -68,6 +77,10 @@ def parse_thin(data, off):
     caps = (cpusub >> 24) & 0xFF
     arch = "arm64e" if (cputype == CPU_TYPE_ARM64 and sub == 2) else ("arm64" if cputype == CPU_TYPE_ARM64 else hex(cputype))
     return {"arch": arch, "caps": caps, "filetype": filetype, "cmds": cmds}
+
+
+def fmt_ver(v):
+    return f"{v >> 16}.{(v >> 8) & 0xFF}.{v & 0xFF}"
 
 
 def parse_macho(data):
@@ -160,6 +173,13 @@ def main():
         for s in slices:
             check(s["filetype"] == 6, f"{s['arch']}: MH_DYLIB")
             check(any(c == LC_CODE_SIGNATURE for c, _ in s["cmds"]), f"{s['arch']}: code signature present (ldid)")
+            bv = [n for c, n in s["cmds"] if c in (LC_BUILD_VERSION, LC_VERSION_MIN_IPHONEOS)]
+            if bv:
+                platform, minos, sdk = bv[0]
+                check(platform == PLATFORM_IOS, f"{s['arch']}: platform iOS ({platform})")
+                check(minos <= 0x000F0400, f"{s['arch']}: minimum iOS {fmt_ver(minos)} <= 15.4 (loads on iOS 15.4.1), SDK {fmt_ver(sdk)}")
+            else:
+                fail(f"{s['arch']}: no LC_BUILD_VERSION / LC_VERSION_MIN_IPHONEOS")
             libs = [n for c, n in s["cmds"] if c in (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB)]
             ident = [n for c, n in s["cmds"] if c == LC_ID_DYLIB]
             check(ident and ident[0].startswith("@loader_path/.jbroot/"), f"{s['arch']}: install name {ident}")

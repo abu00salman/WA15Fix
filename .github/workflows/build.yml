@@ -89,6 +89,8 @@ jobs:
           otool -hv .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
           otool -L .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
           codesign -dvv .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib 2>&1 || true
+          echo "--- imported symbols (arm64) ---"
+          nm -u -arch arm64 .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
           shasum -a 256 "$DEB"
 
       - name: Package metadata
