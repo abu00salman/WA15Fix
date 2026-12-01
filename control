@@ -1,0 +1,10 @@
+Package: com.abu00salman.wa15fix
+Name: WA15Fix
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Description: EXPERIMENTAL. Keeps WhatsApp usable on iOS 15.4.x after WhatsApp's iOS 15.5 minimum. WhatsApp-only; does not touch WhatsApp data or the system partition.
+Maintainer: abu00salman
+Author: abu00salman
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 15.0)
+Homepage: https://github.com/abu00salman/WA15Fix

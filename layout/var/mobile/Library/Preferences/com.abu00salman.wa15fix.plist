@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- WA15Fix settings. Edit with Filza, then force-quit WhatsApp. No respring needed. -->
+	<key>Enabled</key>
+	<true/>
+
+	<!-- Layer A: WhatsApp-internal checks (WAIsPlatformDeprecated, isBuildExpired, ...) -->
+	<key>PlatformDeprecationHooks</key>
+	<true/>
+	<key>BuildExpiryHooks</key>
+	<true/>
+	<key>SwiftHooks</key>
+	<true/>
+	<key>ObjCHooks</key>
+	<true/>
+	<key>HookTrivialFunctions</key>
+	<false/>
+
+	<!-- Layer B: OS version as seen by WhatsApp only (UIDevice / NSProcessInfo) -->
+	<key>OSVersionSpoof</key>
+	<true/>
+	<key>SpoofedOSVersion</key>
+	<string>15.5</string>
+	<key>SpoofedOSBuild</key>
+	<string>19F77</string>
+
+	<!-- Layer C: sysctl, Swift #available, SystemVersion dictionary (WhatsApp only) -->
+	<key>DeepOSVersionSpoof</key>
+	<true/>
+
+	<!-- Diagnostics (written to WhatsApp's Library/Caches/WA15Fix/) -->
+	<key>DiagnosticLog</key>
+	<true/>
+	<key>DiscoveryReport</key>
+	<true/>
+	<key>CrashLoopGuard</key>
+	<true/>
+</dict>
+</plist>

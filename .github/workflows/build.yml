@@ -1,0 +1,162 @@
+name: Build WA15Fix
+
+# Builds the RootHide .deb entirely in the cloud (no local Mac needed).
+#  - every push / pull request: unit tests + build + static validation + artifact
+#  - tag "v*", manual run with "publish", or a push whose commit message
+#    contains "[release]": also publishes a GitHub *prerelease* with the .deb
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a prerelease with the built .deb"
+        type: boolean
+        default: false
+      theos_ref:
+        description: "roothide/theos commit to build with (empty = pinned default)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # roothide/theos commit this release was built and verified with.
+  THEOS_REF_DEFAULT: 958fea4f779943505b15b93c88bb4db8d97b346d
+
+jobs:
+  unit-tests:
+    name: Host unit tests (matcher)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run tests/match_tests.c
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -o match_tests tests/match_tests.c Sources/WFMatch.c
+          ./match_tests
+
+  build:
+    name: Build RootHide .deb (macOS + Xcode SDK)
+    needs: unit-tests
+    runs-on: macos-14
+    env:
+      THEOS: ${{ github.workspace }}/theos
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      deb: ${{ steps.meta.outputs.deb }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools (Homebrew)
+        run: |
+          brew install ldid make dpkg xz
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Install RootHide Theos (pinned)
+        run: |
+          REF="${{ inputs.theos_ref }}"
+          REF="${REF:-$THEOS_REF_DEFAULT}"
+          git clone --recursive https://github.com/roothide/theos.git "$THEOS"
+          git -C "$THEOS" checkout "$REF"
+          git -C "$THEOS" submodule update --init --recursive
+          echo "roothide/theos at $(git -C "$THEOS" rev-parse HEAD)"
+
+      - name: Toolchain and SDK report
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-path
+          clang --version | head -1
+          make --version | head -1
+          ldid 2>&1 | head -1 || true
+          # Theos uses the iPhoneOS SDK that ships with Xcode on this runner
+          # (Apple's own SDK; nothing is downloaded from third parties).
+          ls "$THEOS/sdks" || true
+
+      - name: Build package
+        run: make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+
+      - name: Validate package (static checks)
+        run: |
+          DEB=$(ls packages/*.deb)
+          python3 scripts/validate_deb.py "$DEB" --require-new-arm64e-abi
+          lipo -info .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
+          otool -hv .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
+          otool -L .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
+          codesign -dvv .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib 2>&1 || true
+          shasum -a 256 "$DEB"
+
+      - name: Package metadata
+        id: meta
+        run: |
+          VERSION=$(grep '^Version:' control | cut -d' ' -f2)
+          DEB=$(ls packages/*.deb)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "deb=$(basename "$DEB")" >> "$GITHUB_OUTPUT"
+          shasum -a 256 "$DEB" | cut -d' ' -f1 > packages/SHA256.txt
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WA15Fix-${{ steps.meta.outputs.version }}-roothide
+          path: |
+            packages/*.deb
+            packages/SHA256.txt
+          if-no-files-found: error
+
+  release:
+    name: Publish prerelease
+    needs: build
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+      DEB: ${{ needs.build.outputs.deb }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: WA15Fix-${{ needs.build.outputs.version }}-roothide
+          path: dist
+
+      - name: Create or update prerelease
+        run: |
+          TAG="v${VERSION}"
+          SHA256=$(cat dist/SHA256.txt)
+          cat > notes.md <<EOF
+          **EXPERIMENTAL prerelease. Compiled and statically validated in GitHub Actions; not yet confirmed on a real device.**
+
+          For: iPhone with Dopamine **RootHide**, iOS 15.4.x, WhatsApp 26.46.74 (\`net.whatsapp.WhatsApp\`).
+
+          - File: \`${DEB}\` (architecture \`iphoneos-arm64e\`, slices arm64 + arm64e)
+          - SHA-256: \`${SHA256}\`
+          - Built from commit ${GITHUB_SHA}
+
+          Before installing, read the README (backup, install, rollback):
+          https://github.com/${GITHUB_REPOSITORY}#readme
+
+          If WhatsApp still shows the update screen, the block may be server-side; please send
+          \`Library/Caches/WA15Fix/WA15Fix.log\` and \`WA15Fix-candidates.txt\` from WhatsApp's container (see README).
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/${DEB}" dist/SHA256.txt --clobber
+            gh release edit "$TAG" --notes-file notes.md --prerelease
+          else
+            gh release create "$TAG" "dist/${DEB}" dist/SHA256.txt \
+              --target "$GITHUB_SHA" --prerelease \
+              --title "WA15Fix ${VERSION} (experimental)" --notes-file notes.md
+          fi
+          echo "Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          echo "Direct download: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${DEB}"
