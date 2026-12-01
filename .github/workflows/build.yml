@@ -1,6 +1,6 @@
 name: Build WA15Fix
 
-# Builds the RootHide .deb entirely in the cloud (no local Mac needed).
+# Builds the RootHide and rootless .debs entirely in the cloud (no local Mac needed).
 #  - every push / pull request: unit tests + build + static validation + artifact
 #  - tag "v*", manual run with "publish", or a push whose commit message
 #    contains "[release]": also publishes a GitHub *prerelease* with the .deb
@@ -48,7 +48,7 @@ jobs:
       THEOS: ${{ github.workspace }}/theos
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      deb: ${{ steps.meta.outputs.deb }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -78,37 +78,48 @@ jobs:
           # (Apple's own SDK; nothing is downloaded from third parties).
           ls "$THEOS/sdks" || true
 
-      - name: Build package
-        run: make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
-
-      - name: Validate package (static checks)
+      - name: Build packages (RootHide + rootless)
         run: |
-          DEB=$(ls packages/*.deb)
-          python3 scripts/validate_deb.py "$DEB" --require-new-arm64e-abi
-          lipo -info .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
-          otool -hv .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
-          otool -L .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
-          codesign -dvv .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib 2>&1 || true
-          echo "--- imported symbols (arm64) ---"
-          nm -u -arch arm64 .theos/_/Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib
-          shasum -a 256 "$DEB"
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          ls -l packages
+
+      - name: Validate packages (static checks)
+        run: |
+          for DEB in packages/*.deb; do
+            echo "::group::$DEB"
+            python3 scripts/validate_deb.py "$DEB" --require-new-arm64e-abi
+            X=$(mktemp -d); dpkg-deb -x "$DEB" "$X"
+            D=$(find "$X" -name WA15Fix.dylib)
+            lipo -info "$D"
+            otool -hv "$D"
+            otool -L "$D"
+            echo "--- weak imports (must be empty: no API newer than iOS 15.0) ---"
+            nm -m -u -arch arm64 "$D" | grep -i weak || echo "none"
+            echo "--- imported symbols (arm64) ---"
+            nm -u -arch arm64 "$D"
+            echo "::endgroup::"
+          done
 
       - name: Package metadata
         id: meta
         run: |
           VERSION=$(grep '^Version:' control | cut -d' ' -f2)
-          DEB=$(ls packages/*.deb)
+          TAGVER=${VERSION//\~/-}
+          mkdir -p dist
+          # Friendly, URL-safe asset names (package metadata inside is unchanged).
+          cp packages/*_iphoneos-arm64e.deb "dist/WA15Fix_${TAGVER}_roothide_iphoneos-arm64e.deb"
+          cp packages/*_iphoneos-arm64.deb  "dist/WA15Fix_${TAGVER}_rootless_iphoneos-arm64.deb"
+          (cd dist && shasum -a 256 *.deb > SHA256SUMS.txt && cat SHA256SUMS.txt)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "deb=$(basename "$DEB")" >> "$GITHUB_OUTPUT"
-          shasum -a 256 "$DEB" | cut -d' ' -f1 > packages/SHA256.txt
+          echo "tag=v$TAGVER" >> "$GITHUB_OUTPUT"
 
-      - name: Upload .deb artifact
+      - name: Upload .deb artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: WA15Fix-${{ steps.meta.outputs.version }}-roothide
-          path: |
-            packages/*.deb
-            packages/SHA256.txt
+          name: WA15Fix-${{ steps.meta.outputs.tag }}
+          path: dist/*
           if-no-files-found: error
 
   release:
@@ -124,41 +135,47 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.build.outputs.version }}
-      DEB: ${{ needs.build.outputs.deb }}
+      TAG: ${{ needs.build.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
         with:
-          name: WA15Fix-${{ needs.build.outputs.version }}-roothide
+          name: WA15Fix-${{ needs.build.outputs.tag }}
           path: dist
 
       - name: Create or update prerelease
         run: |
-          TAG="v${VERSION}"
-          SHA256=$(cat dist/SHA256.txt)
-          cat > notes.md <<EOF
-          **EXPERIMENTAL prerelease. Compiled and statically validated in GitHub Actions; not yet confirmed on a real device.**
-
-          For: iPhone with Dopamine **RootHide**, iOS 15.4.x, WhatsApp 26.46.74 (\`net.whatsapp.WhatsApp\`).
-
-          - File: \`${DEB}\` (architecture \`iphoneos-arm64e\`, slices arm64 + arm64e)
-          - SHA-256: \`${SHA256}\`
-          - Built from commit ${GITHUB_SHA}
-
-          Before installing, read the README (backup, install, rollback):
-          https://github.com/${GITHUB_REPOSITORY}#readme
-
-          If WhatsApp still shows the update screen, the block may be server-side; please send
-          \`Library/Caches/WA15Fix/WA15Fix.log\` and \`WA15Fix-candidates.txt\` from WhatsApp's container (see README).
-          EOF
+          # Older releases (e.g. v1.0.0) are never touched: only the tag of the
+          # version in `control` is created or updated.
+          NOTES="docs/release-notes/${TAG}.md"
+          {
+            if [ -f "$NOTES" ]; then cat "$NOTES"; else
+              echo "**EXPERIMENTAL prerelease.** Compiled and statically validated in GitHub Actions."
+            fi
+            echo
+            echo "### Files"
+            echo
+            echo '| File | For | SHA-256 |'
+            echo '|---|---|---|'
+            while read -r sum file; do
+              case "$file" in
+                *roothide*) target="Dopamine **RootHide** (\`iphoneos-arm64e\`)";;
+                *rootless*) target="Dopamine **rootless** (\`iphoneos-arm64\`)";;
+              esac
+              echo "| \`$file\` | $target | \`$sum\` |"
+            done < dist/SHA256SUMS.txt
+            echo
+            echo "Built from commit ${GITHUB_SHA}."
+          } > notes.md
+          cat notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "dist/${DEB}" dist/SHA256.txt --clobber
+            gh release upload "$TAG" dist/*.deb dist/SHA256SUMS.txt --clobber
             gh release edit "$TAG" --notes-file notes.md --prerelease
           else
-            gh release create "$TAG" "dist/${DEB}" dist/SHA256.txt \
+            gh release create "$TAG" dist/*.deb dist/SHA256SUMS.txt \
               --target "$GITHUB_SHA" --prerelease \
-              --title "WA15Fix ${VERSION} (experimental)" --notes-file notes.md
+              --title "WA15Fix ${TAG#v} (beta, experimental)" --notes-file notes.md
           fi
           echo "Release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
-          echo "Direct download: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${DEB}"
+          for f in dist/*.deb; do echo "Direct download: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/$(basename "$f")"; done

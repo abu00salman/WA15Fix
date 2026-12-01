@@ -5,7 +5,8 @@ Checks package metadata, file layout, the injection filter, Mach-O slices,
 arm64e ABI, code signature, RootHide linkage and the absence of hard-coded
 jailbreak paths. Needs only python3 and dpkg-deb.
 
-Usage: validate_deb.py path/to/package.deb [--require-new-arm64e-abi]
+Usage: validate_deb.py path/to/package.deb [--scheme roothide|rootless] [--require-new-arm64e-abi]
+(the scheme defaults to the package's Architecture: iphoneos-arm64e = roothide, iphoneos-arm64 = rootless)
 """
 
 import plistlib
@@ -47,6 +48,7 @@ LC_CODE_SIGNATURE = 0x1D
 LC_ID_DYLIB = 0xD
 LC_LOAD_DYLIB = 0xC
 LC_LOAD_WEAK_DYLIB = 0x80000018
+LC_RPATH = 0x8000001C
 LC_BUILD_VERSION = 0x32
 LC_VERSION_MIN_IPHONEOS = 0x25
 PLATFORM_IOS = 2
@@ -60,7 +62,10 @@ def parse_thin(data, off):
     p = off + 32
     for _ in range(ncmds):
         cmd, size = struct.unpack_from("<II", data, p)
-        if cmd == LC_BUILD_VERSION:
+        if cmd == LC_RPATH:
+            path_off = struct.unpack_from("<I", data, p + 8)[0]
+            cmds.append((cmd, data[p + path_off:p + size].split(b"\0", 1)[0].decode()))
+        elif cmd == LC_BUILD_VERSION:
             platform, minos, sdk = struct.unpack_from("<III", data, p + 8)
             cmds.append((cmd, (platform, minos, sdk)))
         elif cmd == LC_VERSION_MIN_IPHONEOS:
@@ -103,6 +108,7 @@ def main():
         return 2
     deb = Path(sys.argv[1])
     require_new_abi = "--require-new-arm64e-abi" in sys.argv
+    scheme = sys.argv[sys.argv.index("--scheme") + 1] if "--scheme" in sys.argv else None
 
     print(f"Validating {deb}")
     with tempfile.TemporaryDirectory() as tmp:
@@ -118,11 +124,19 @@ def main():
                 k, v = line.split(":", 1)
                 fields[k.strip()] = v.strip()
         check(fields.get("Package") == "com.abu00salman.wa15fix", f"Package = {fields.get('Package')}")
-        check(fields.get("Architecture") == "iphoneos-arm64e", f"Architecture = {fields.get('Architecture')} (RootHide uses iphoneos-arm64e)")
-        check(re.fullmatch(r"\d+\.\d+\.\d+", fields.get("Version", "")) is not None, f"Version = {fields.get('Version')} (final, no debug suffix)")
+        arch = fields.get("Architecture")
+        if scheme is None:
+            scheme = "rootless" if arch == "iphoneos-arm64" else "roothide"
+        print(f"        scheme: {scheme}")
+        want_arch = {"roothide": "iphoneos-arm64e", "rootless": "iphoneos-arm64"}[scheme]
+        check(arch == want_arch, f"Architecture = {arch} ({scheme} uses {want_arch})")
+        check(re.fullmatch(r"\d+\.\d+\.\d+(~beta\d+)?", fields.get("Version", "")) is not None,
+              f"Version = {fields.get('Version')} (release or ~betaN, no debug suffix)")
         check("mobilesubstrate" in fields.get("Depends", ""), "Depends on mobilesubstrate (ElleKit provides it on Dopamine)")
         conffiles = (ctrl / "conffiles").read_text().split() if (ctrl / "conffiles").exists() else []
-        check("/var/mobile/Library/Preferences/com.abu00salman.wa15fix.plist" in conffiles, "settings plist is a conffile (user edits survive upgrades)")
+        prefix = "/var/jb" if scheme == "rootless" else ""
+        check(f"{prefix}/var/mobile/Library/Preferences/com.abu00salman.wa15fix.plist" in conffiles,
+              f"settings plist is a conffile (user edits survive upgrades) {conffiles}")
         for script in ("preinst", "postinst", "prerm", "postrm"):
             check(not (ctrl / script).exists(), f"no {script} maintainer script (nothing runs as root on install/remove)")
 
@@ -130,14 +144,18 @@ def main():
         files = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
         for f in files:
             print(f"        {f}")
-        allowed = ("Library/MobileSubstrate/DynamicLibraries/", "var/mobile/Library/Preferences/")
-        check(all(f.startswith(allowed) for f in files), "every file is under Library/MobileSubstrate or var/mobile/Library/Preferences")
+        rp = "var/jb/" if scheme == "rootless" else ""
+        allowed = (rp + "Library/MobileSubstrate/DynamicLibraries/", rp + "var/mobile/Library/Preferences/")
+        check(all(f.startswith(allowed) for f in files), f"every file is under {allowed}")
         check(not any(f.startswith(("System/", "usr/", "bin/", "sbin/", "etc/", "private/", "Applications/")) for f in files),
               "nothing installed into system-like locations")
-        check(not any(f.startswith("var/jb") for f in files), "no /var/jb prefix (RootHide uses a random jbroot)")
-        dylib = root / "Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib"
-        filt = root / "Library/MobileSubstrate/DynamicLibraries/WA15Fix.plist"
-        prefs = root / "var/mobile/Library/Preferences/com.abu00salman.wa15fix.plist"
+        if scheme == "roothide":
+            check(not any(f.startswith("var/jb") for f in files), "no /var/jb prefix (RootHide uses a random jbroot)")
+        else:
+            check(all(f.startswith("var/jb/") for f in files), "everything under /var/jb (rootless Dopamine)")
+        dylib = root / (rp + "Library/MobileSubstrate/DynamicLibraries/WA15Fix.dylib")
+        filt = root / (rp + "Library/MobileSubstrate/DynamicLibraries/WA15Fix.plist")
+        prefs = root / (rp + "var/mobile/Library/Preferences/com.abu00salman.wa15fix.plist")
         check(dylib.exists(), "WA15Fix.dylib present")
         check(filt.exists(), "WA15Fix.plist filter present")
         check(prefs.exists(), "default settings plist present")
@@ -182,10 +200,19 @@ def main():
                 fail(f"{s['arch']}: no LC_BUILD_VERSION / LC_VERSION_MIN_IPHONEOS")
             libs = [n for c, n in s["cmds"] if c in (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB)]
             ident = [n for c, n in s["cmds"] if c == LC_ID_DYLIB]
-            check(ident and ident[0].startswith("@loader_path/.jbroot/"), f"{s['arch']}: install name {ident}")
+            rpaths = [n for c, n in s["cmds"] if c == LC_RPATH]
             jb = [l for l in libs if not l.startswith(("/usr/lib/", "/System/"))]
-            check(all(l.startswith("@loader_path/.jbroot/") for l in jb), f"{s['arch']}: jailbreak libs linked via @loader_path/.jbroot {jb}")
-            check(any(l.endswith("libsubstrate.dylib") for l in libs), f"{s['arch']}: links libsubstrate (ElleKit)")
+            if scheme == "roothide":
+                check(ident and ident[0].startswith("@loader_path/.jbroot/"), f"{s['arch']}: install name {ident}")
+                check(all(l.startswith("@loader_path/.jbroot/") for l in jb), f"{s['arch']}: jailbreak libs linked via @loader_path/.jbroot {jb}")
+                check(any(l.endswith("libsubstrate.dylib") for l in libs), f"{s['arch']}: links libsubstrate (ElleKit)")
+                check(any("libroothide" in l for l in libs), f"{s['arch']}: links libroothide (jbroot API)")
+            else:
+                check(ident and ident[0].startswith("@rpath/"), f"{s['arch']}: install name {ident}")
+                check(all(l.startswith("@rpath/") for l in jb), f"{s['arch']}: jailbreak libs linked via @rpath {jb}")
+                check(any("CydiaSubstrate" in l or l.endswith("libsubstrate.dylib") for l in libs), f"{s['arch']}: links substrate API (ElleKit)")
+                check(any(r.startswith("/var/jb/") for r in rpaths), f"{s['arch']}: rpath includes /var/jb {rpaths}")
+                check(not any("libroothide" in l for l in libs), f"{s['arch']}: no libroothide dependency (absent on rootless)")
             if s["arch"] == "arm64e":
                 if s["caps"] & 0x80:
                     ok("arm64e: new (iOS 14+) pointer-authentication ABI")
@@ -193,7 +220,8 @@ def main():
                     fail("arm64e: OLD ABI slice (build on macOS/Xcode for the new ABI)")
                 else:
                     warn("arm64e: old ABI slice (expected on Linux toolchains; WhatsApp loads the arm64 slice)")
-        check(b"/var/jb" not in data, "no hard-coded /var/jb string in the binary")
+        if scheme == "roothide":
+            check(b"/var/jb" not in data, "no hard-coded /var/jb string in the binary")
         check(b"/var/mobile/Containers" not in data, "no hard-coded app container paths")
 
     print()

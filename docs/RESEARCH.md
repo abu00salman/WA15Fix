@@ -101,3 +101,67 @@ installs a hook only when the target is present and has the expected shape.
   the server may refuse this app version. The build-expiry layer only removes the *client-side* expiry
   screen.
 - Using modified clients may violate WhatsApp's Terms of Service.
+
+## 6. iOS 15.0–15.3 and the iOS 15.2 crash report
+
+*Added for v1.1.0-beta1 (2026-12-01).*
+
+**Facts:** v1.0.0 works on iOS 15.4.1 (iPhone 13 Pro, RootHide) once DLEasy is removed. A tester on
+iOS 15.2 reports crashes. **The root cause is not confirmed.** No crash log has been received yet.
+
+**Leading hypothesis: v1.0.0 over-reported OS capabilities.** v1.0.0 answered *every* "is the OS at
+least X?" question with YES for any X up to 15.5. That covers `-[NSProcessInfo
+isOperatingSystemAtLeastVersion:]`, `_availability_version_check` (Swift `#available` / ObjC
+`@available`), and, on iOS 15's Swift runtime, `#available` via `-[NSProcessInfo
+operatingSystemVersion]`.
+
+- On 15.4.1 the gap between the real and the spoofed version is just 15.4.1 → 15.5. iOS 15.5 added
+  almost no API, so nothing breaks.
+- On 15.2 the gap is 15.2 → 15.5. It includes every API introduced in **iOS 15.3 and 15.4**. If
+  WhatsApp guards such an API with `if #available(iOS 15.4, *)`, v1.0.0 sends it down the 15.4 path
+  on a 15.2 device, and the missing class, method or symbol crashes the app.
+
+A crash report supporting this would show one of these: an `unrecognized selector` exception, a
+`Symbol not found` / NULL `pc` (`0x0`), or a crash in WhatsApp code right after a version check.
+
+Other candidates that the crash report must rule out:
+
+| # | Candidate | How v1.1 helps decide |
+|---|---|---|
+| 1 | Capability over-reporting (above) | conservative profile; `ReportedVersionSpoof`=false step |
+| 2 | Conflicting tweak (DLEasy already caused trouble on 15.4.1; Watusi hooks WhatsApp heavily) | named in log; hook audit shows who re-hooked what |
+| 3 | Wrong package for the jailbreak (RootHide `.deb` on rootless Dopamine or vice versa) | separate packages; log prints package scheme |
+| 4 | That WhatsApp build itself does not run on 15.2 | crash with `Enabled`=false / WA15Fix removed |
+| 5 | A Layer-A hook on a different WhatsApp build | crash file shows `<-- WA15Fix` frames and start-up stage; safe mode next launch |
+
+**v1.1 design (conservative profile, iOS 15.0–15.3.x, automatic):**
+
+- *Capability* questions (`isOperatingSystemAtLeastVersion:`, `_availability_version_check`, Swift's
+  `_stdlib_isOSVersionAtLeast`) answer YES beyond the real OS **only for requirements in
+  [15.5, spoofed version]**, i.e. exactly WhatsApp's new minimum. A 15.3/15.4 check keeps its real
+  answer (NO), so WhatsApp stays on code paths that exist on the device.
+- *Reported* values (`UIDevice.systemVersion`, the `NSProcessInfo` struct/string, `sysctl`,
+  `SystemVersion.plist`) are spoofed only when the **caller is not Apple system code**. The test is
+  whether the return address lies in the dyld shared cache. Apple frameworks and the Swift runtime
+  inside WhatsApp therefore keep the real version.
+- Remaining risk: WhatsApp code that reads the *reported* version string or struct and compares it
+  to 15.3/15.4 itself, instead of using `#available`, would still be misled. `ReportedVersionSpoof`
+  = false removes that too, but then only the 15.5 check itself and the Layer-A hooks remain.
+  Whether that still hides the update screen is unknown.
+
+**iOS 15.4.x keeps the v1.0 profile** (process-wide, any requirement ≤ 15.5), because that is the
+only configuration verified on a device. On 15.4.1 the two profiles give the same answers for every
+real iOS release (there is no 15.4.2), but the verified code path is kept anyway.
+
+## 7. v1.1 audit summary
+
+| Area | Finding | Action |
+|---|---|---|
+| ObjC selectors / signatures | All hooked methods exist on iOS 15.0+ | Each hook now checks class, method and `NSMethodSignature` (argument count, return kind and size) at runtime; mismatches are skipped and logged |
+| C / Swift symbols | `_availability_version_check`, `_CFCopySystemVersionDictionary`, `_stdlib_isOSVersionAtLeast` are private or runtime symbols | Looked up with `dlsym`; missing → skipped and logged |
+| Short functions | ElleKit measures function size and uses a trampoline or exception hook for tiny functions (checked in ElleKit's `Hook.swift`); WA15Fix additionally skips 1–3 instruction WhatsApp functions | unchanged |
+| Already-patched functions | Another tweak may have inline-patched the same function | first instructions inspected; owner logged |
+| API availability | Build uses `-Wunguarded-availability -Werror` with deployment target iOS 15.0 | CI also checks for weak imports (none) and minimum iOS ≤ 15.4 |
+| arm64 / arm64e | App Store WhatsApp runs the **arm64** slice; arm64e slice uses the new PAC ABI (macOS build); return addresses are PAC-stripped before use | validator checks both slices |
+| Signal handlers | New crash handlers chain to any previous handler and restore the default action, so iOS's own crash report is still produced | — |
+| RootHide vs rootless | Same source; `jbroot()` resolves the settings path for both (`roothide.h` stub → libroot on rootless) | two `.deb` files, scheme-specific validation, prefixed conffile |

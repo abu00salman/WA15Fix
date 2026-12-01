@@ -46,6 +46,11 @@ void WFConfigLoad(void) {
     c.diagnosticLog = YES;
     c.discoveryReport = YES;
     c.crashLoopGuard = YES;
+    c.crashDiagnostics = YES;
+    c.reportedVersionSpoof = YES;
+    c.callerScoped = -1;
+    c.profile = WFProfileAuto;
+    strlcpy(c.capabilityFloor, "15.5", sizeof(c.capabilityFloor));
     // WhatsApp's minimum from 30 Nov 2026 is iOS 15.5 (WhatsApp Help Center).
     // iOS 15.5 build for iPhone 13 Pro (and all iOS 15.5 devices) is 19F77.
     strlcpy(c.spoofVersion, "15.5", sizeof(c.spoofVersion));
@@ -79,6 +84,22 @@ void WFConfigLoad(void) {
         c.diagnosticLog = wf_bool(d, @"DiagnosticLog", c.diagnosticLog);
         c.discoveryReport = wf_bool(d, @"DiscoveryReport", c.discoveryReport);
         c.crashLoopGuard = wf_bool(d, @"CrashLoopGuard", c.crashLoopGuard);
+        c.crashDiagnostics = wf_bool(d, @"CrashDiagnostics", c.crashDiagnostics);
+        c.reportedVersionSpoof = wf_bool(d, @"ReportedVersionSpoof", c.reportedVersionSpoof);
+        id cs = d[@"CallerScopedSpoof"];
+        if ([cs isKindOfClass:[NSNumber class]]) c.callerScoped = [cs boolValue] ? 1 : 0;
+
+        NSString *prof = d[@"CompatibilityProfile"];
+        if ([prof isKindOfClass:[NSString class]]) {
+            NSString *p = prof.lowercaseString;
+            if ([p isEqualToString:@"v1.0"] || [p isEqualToString:@"v1"] || [p isEqualToString:@"legacy"]) c.profile = WFProfileV10;
+            else if ([p isEqualToString:@"conservative"]) c.profile = WFProfileConservative;
+            else c.profile = WFProfileAuto;
+        }
+        char fl[16] = {0};
+        wf_copy_string(fl, sizeof(fl), d[@"CapabilityFloor"]);
+        long fM = 0, fm = 0, fp = 0;
+        if (fl[0] && WFParseVersion(fl, &fM, &fm, &fp) && fM >= 15 && fM <= 30) strlcpy(c.capabilityFloor, fl, sizeof(c.capabilityFloor));
 
         char v[16] = {0};
         char b[16] = {0};

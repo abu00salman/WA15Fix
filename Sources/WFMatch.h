@@ -55,6 +55,20 @@ int WFParseVersion(const char *s, long *major, long *minor, long *patch);
 // Packs a version like dyld does for _availability_version_check: 0xMMMMmmpp.
 unsigned int WFPackVersion(long major, long minor, long patch);
 
+// Decides whether an "is the OS at least <req>?" question should be answered
+// YES. All versions are packed with WFPackVersion().
+//   real   - the device's real iOS version
+//   floor  - lowest requirement that may be answered YES although the device is
+//            older (v1.1 "conservative" profile: 15.5; v1.0 profile: 0)
+//   spoof  - the version WhatsApp is told (15.5)
+// Returns 1 for YES. Never answers YES for requirements above `spoof`, and
+// never answers NO when the real OS satisfies the requirement.
+int WFCapabilityAllows(unsigned int real, unsigned int req, unsigned int floor, unsigned int spoof, int callerAllowed);
+
+// Privacy redaction for crash/log text: masks runs of 6+ decimal digits (phone
+// numbers, JIDs, ids) and e-mail-like tokens in place. Returns the string.
+char *WFRedactInPlace(char *s);
+
 #ifdef __cplusplus
 }
 #endif

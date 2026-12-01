@@ -15,8 +15,11 @@
 // SPDX-License-Identifier: MIT
 
 #import "WFImageHooks.h"
+#import "WFCrash.h"
 #import "WFLog.h"
 #import "WFMatch.h"
+#import "WFSafety.h"
+#import "WFConfig.h"
 
 #import <substrate.h>
 #include <dlfcn.h>
@@ -406,7 +409,13 @@ static int wf_objc_hook_class(Class cls, const WFSelTarget *sels, int nsels, con
                 continue;
             }
             IMP repl = sels[k].action == WFActionReturnYES ? (IMP)wf_objc_ret_yes : (IMP)wf_objc_ret_no;
-            MSHookMessageEx(cls, s, repl, NULL);
+            IMP previous = NULL;
+            MSHookMessageEx(cls, s, repl, &previous);
+            if (!previous) {
+                WFLog(@"ERROR: hooking %c[%s %s] failed", meta ? '+' : '-', class_getName(cls), sel_getName(s));
+                continue;
+            }
+            WFSafetyTrackObjCHook(cls, s, repl, sel_getName(s));
             hooked++;
             const char *res = sels[k].action == WFActionReturnYES ? "YES" : "NO";
             WFLog(@"HOOKED ObjC %c[%s %s] in %s -> %s", meta ? '+' : '-', class_getName(cls), sel_getName(s), imageName, res);
@@ -524,11 +533,13 @@ void WFImageHooksInstall(WFImageHookOptions options) {
           options.swift, options.objc, options.trivialBodies);
 
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+    WFCrashSetStage("layer A: symbol pass (WhatsApp images)");
     // Called synchronously for every image already loaded, then for each later dlopen().
     _dyld_register_func_for_add_image(wf_on_add_image);
     wf_dlsym_fallback();
     WFLog(@"symbol pass finished in %.0f ms", (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
 
+    WFCrashSetStage("layer A: Objective-C pass (WhatsApp classes)");
     uint32_t n = _dyld_image_count();
     for (uint32_t i = 0; i < n; i++) {
         const char *path = _dyld_get_image_name(i);
@@ -555,7 +566,7 @@ void WFImageHooksScheduleDiscoveryReport(void) {
     if (!sOpt.discovery) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSMutableString *out = [NSMutableString string];
-        [out appendFormat:@"# WA15Fix %s discovery report\n", "1.0.0"];
+        [out appendFormat:@"# WA15Fix %s discovery report\n", WF_TWEAK_VERSION];
         [out appendString:@"# Names only (symbols, selectors, class names). Contains no messages, contacts or account data.\n"];
         NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
         [out appendFormat:@"# WhatsApp %@ (%@)\n\n", info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"]];

@@ -252,3 +252,41 @@ int WFParseVersion(const char *s, long *major, long *minor, long *patch) {
 unsigned int WFPackVersion(long major, long minor, long patch) {
     return ((unsigned int)major << 16) | (((unsigned int)minor & 0xff) << 8) | ((unsigned int)patch & 0xff);
 }
+
+int WFCapabilityAllows(unsigned int real, unsigned int req, unsigned int floor, unsigned int spoof, int callerAllowed) {
+    if (real >= req) return 1;            // truly available: always YES
+    if (!callerAllowed) return 0;         // system / unknown caller: real answer
+    if (req > spoof) return 0;            // never claim more than the spoofed version
+    return req >= floor ? 1 : 0;          // only the window [floor, spoof]
+}
+
+char *WFRedactInPlace(char *s) {
+    if (!s) return s;
+    size_t n = strlen(s);
+    // 1) e-mail-like tokens: mask the whole token around '@' (also masks JIDs).
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] != '@') continue;
+        size_t a = i, b = i;
+        while (a > 0 && (isalnum((unsigned char)s[a - 1]) || strchr("._+-", s[a - 1]))) a--;
+        while (b + 1 < n && (isalnum((unsigned char)s[b + 1]) || strchr("._-", s[b + 1]))) b++;
+        if (a < i && b > i) {
+            for (size_t k = a; k <= b; k++) s[k] = '*';
+        }
+        i = b;
+    }
+    // 2) runs of 6+ decimal digits (not part of a 0x hex literal).
+    size_t i = 0;
+    while (i < n) {
+        if (!isdigit((unsigned char)s[i])) { i++; continue; }
+        size_t j = i;
+        while (j < n && isdigit((unsigned char)s[j])) j++;
+        int hex = (i >= 2 && s[i - 2] == '0' && (s[i - 1] == 'x' || s[i - 1] == 'X')) ||
+                  (i >= 1 && isxdigit((unsigned char)s[i - 1]) && !isdigit((unsigned char)s[i - 1])) ||
+                  (j < n && isxdigit((unsigned char)s[j]) && !isdigit((unsigned char)s[j]));
+        if (!hex && j - i >= 6) {
+            for (size_t k = i; k < j; k++) s[k] = '#';
+        }
+        i = j;
+    }
+    return s;
+}

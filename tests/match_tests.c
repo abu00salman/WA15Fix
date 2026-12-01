@@ -101,6 +101,45 @@ int main(void) {
     expect_version("15..5", 0, 0, 0, 0);
     if (WFPackVersion(15, 5, 0) != 0x000F0500u) { printf("FAIL pack\n"); failures++; } else printf("ok   pack 15.5.0\n");
 
+    // Capability window (v1.1). Versions packed 0xMMMMmmpp.
+    const unsigned R152 = WFPackVersion(15, 2, 0), R1541 = WFPackVersion(15, 4, 1);
+    const unsigned V153 = WFPackVersion(15, 3, 0), V154 = WFPackVersion(15, 4, 0), V155 = WFPackVersion(15, 5, 0);
+    const unsigned V156 = WFPackVersion(15, 6, 0), V16 = WFPackVersion(16, 0, 0), V150 = WFPackVersion(15, 0, 0);
+    struct { unsigned real, req, floor, spoof; int caller, want; const char *what; } cap[] = {
+        {R152, V150, V155, V155, 1, 1, "15.2 asks 15.0 -> real YES"},
+        {R152, V153, V155, V155, 1, 0, "15.2 asks 15.3 -> NO (conservative, avoids missing APIs)"},
+        {R152, V154, V155, V155, 1, 0, "15.2 asks 15.4 -> NO (conservative)"},
+        {R152, V155, V155, V155, 1, 1, "15.2 asks 15.5 -> YES (WhatsApp minimum)"},
+        {R152, V155, V155, V155, 0, 0, "15.2 asks 15.5 from system caller -> NO"},
+        {R152, V156, V155, V155, 1, 0, "15.2 asks 15.6 -> NO"},
+        {R152, V16, V155, V155, 1, 0, "15.2 asks 16.0 -> NO"},
+        {R1541, V154, 0, V155, 1, 1, "15.4.1 v1.0 profile asks 15.4 -> YES (real)"},
+        {R1541, V155, 0, V155, 1, 1, "15.4.1 v1.0 profile asks 15.5 -> YES (same as v1.0.0)"},
+        {R1541, V156, 0, V155, 1, 0, "15.4.1 v1.0 profile asks 15.6 -> NO (same as v1.0.0)"},
+        {R152, V153, 0, V155, 1, 1, "15.2 forced v1.0 profile asks 15.3 -> YES (v1.0.0 behaviour)"},
+    };
+    for (size_t i = 0; i < sizeof(cap) / sizeof(cap[0]); i++) {
+        int got = WFCapabilityAllows(cap[i].real, cap[i].req, cap[i].floor, cap[i].spoof, cap[i].caller);
+        if (got != cap[i].want) { printf("FAIL capability %s (got %d)\n", cap[i].what, got); failures++; }
+        else printf("ok   capability %s\n", cap[i].what);
+    }
+
+    // Redaction
+    struct { const char *in, *want; } red[] = {
+        {"chat 491701234567@s.whatsapp.net failed", "chat *************************** failed"},
+        {"user me.name+x@example.com", "user *********************"},
+        {"-[NSObject foo:]: unrecognized selector sent to instance 0x2834a1b80", "-[NSObject foo:]: unrecognized selector sent to instance 0x2834a1b80"},
+        {"phone +966512345678 x", "phone +############ x"},
+        {"iOS 15.2 build 19C56 code 12345", "iOS 15.2 build 19C56 code 12345"},
+    };
+    for (size_t i = 0; i < sizeof(red) / sizeof(red[0]); i++) {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "%s", red[i].in);
+        WFRedactInPlace(buf);
+        if (strcmp(buf, red[i].want) != 0) { printf("FAIL redact '%s' -> '%s' want '%s'\n", red[i].in, buf, red[i].want); failures++; }
+        else printf("ok   redact %s\n", red[i].in);
+    }
+
     printf("\n%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }

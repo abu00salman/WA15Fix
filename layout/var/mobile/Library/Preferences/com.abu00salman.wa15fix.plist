@@ -18,6 +18,16 @@
 	<key>HookTrivialFunctions</key>
 	<false/>
 
+	<!-- Compatibility profile (v1.1):
+	     auto         = v1.0 on iOS 15.4.x, conservative on iOS 15.0-15.3.x (recommended)
+	     v1.0         = exactly the v1.0.0 behaviour (device-verified on iOS 15.4.1)
+	     conservative = version checks answer YES only for iOS 15.5 itself; Apple system code sees the real version
+	     Optional key CallerScopedSpoof (true/false) overrides the profile's caller scoping. -->
+	<key>CompatibilityProfile</key>
+	<string>auto</string>
+	<key>CapabilityFloor</key>
+	<string>15.5</string>
+
 	<!-- Layer B: OS version as seen by WhatsApp only (UIDevice / NSProcessInfo) -->
 	<key>OSVersionSpoof</key>
 	<true/>
@@ -25,6 +35,9 @@
 	<string>15.5</string>
 	<key>SpoofedOSBuild</key>
 	<string>19F77</string>
+	<!-- false = do not change the reported version strings, only answer the iOS 15.5 version check -->
+	<key>ReportedVersionSpoof</key>
+	<true/>
 
 	<!-- Layer C: sysctl, Swift #available, SystemVersion dictionary (WhatsApp only) -->
 	<key>DeepOSVersionSpoof</key>
@@ -36,6 +49,9 @@
 	<key>DiscoveryReport</key>
 	<true/>
 	<key>CrashLoopGuard</key>
+	<true/>
+	<!-- Privacy-safe crash files (image+offset backtraces, no user data) -->
+	<key>CrashDiagnostics</key>
 	<true/>
 </dict>
 </plist>
